@@ -62,6 +62,9 @@
             <div style="display: flex; gap: var(--space-sm); margin-top: 1rem; flex-wrap: wrap;">
               <a href="{{ url_for('customer.digital_pass', booking_uid=b.booking_uid) }}" class="btn btn-primary btn-sm">View Digital Pass 🎟️</a>
               <a href="{{ url_for('customer.confirmation', booking_uid=b.booking_uid) }}" class="btn btn-secondary btn-sm">Receipt</a>
+              {% if b.status == 'CONFIRMED' and b.booking_date > today %}
+                <a href="{{ url_for('customer.cancel_booking', booking_id=b.id) }}" class="btn btn-outline btn-sm">Cancel Booking</a>
+              {% endif %}
             </div>
           </div>
         {% endfor %}
@@ -117,13 +120,25 @@
         {% for b in cancelled %}
           <div class="card" style="opacity: 0.75; background: var(--color-surface-alt);">
             <div style="display: flex; justify-content: space-between; margin-bottom: 0.5rem;">
-              <span class="badge badge-danger">Cancelled</span>
+              {% if b.status == 'cancelled_by_customer' %}
+                <span class="badge badge-warning">Cancelled by you</span>
+              {% elif b.status == 'cancelled_by_admin' %}
+                <span class="badge badge-danger">Cancelled by park</span>
+              {% else %}
+                <span class="badge badge-danger">Cancelled</span>
+              {% endif %}
               <span style="font-family: var(--font-family-mono); font-size: 0.85rem;">{{ b.booking_uid }}</span>
             </div>
             <h4>{{ format_date_long(b.booking_date) }}</h4>
-            <p style="color: var(--color-text-muted); font-size: 0.85rem;">
-              {{ b.cancellation_reason or 'Cancelled per policy' }}
-            </p>
+            {% if b.status == 'cancelled_by_admin' and b.cancellation_reason %}
+              <p style="color: var(--color-text-muted); font-size: 0.85rem;">
+                {{ b.cancellation_reason }}
+              </p>
+            {% elif b.status != 'cancelled_by_customer' and b.status != 'cancelled_by_admin' %}
+              <p style="color: var(--color-text-muted); font-size: 0.85rem;">
+                {{ b.cancellation_reason or 'Cancelled per policy' }}
+              </p>
+            {% endif %}
           </div>
         {% endfor %}
       </div>

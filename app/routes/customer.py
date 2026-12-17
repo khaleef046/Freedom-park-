@@ -1,6 +1,6 @@
 from datetime import datetime, date
 from decimal import Decimal
-from flask import Blueprint, render_template, redirect, url_for, flash, request
+from flask import Blueprint, render_template, redirect, url_for, flash, request, abort
 from flask_login import login_required, current_user
 from app.extensions import db
 from app.models.booking import Booking, BookingStatus
@@ -8,6 +8,7 @@ from app.models.user import User, Role
 from app.models.commission import CommissionRecord, CommissionStatus
 from app.models.feedback import Feedback, Complaint, FeedbackStatus, ComplaintPriority
 from app.services.booking_service import BookingService
+from app.services.cancellation import customer_cancel_refund
 from app.services.payment_service import PaymentService
 from app.services.qr_service import QRService
 from app.services.settings_service import SettingsService
@@ -27,14 +28,27 @@ def dashboard():
     ).all()
 
     today = date.today()
-    upcoming = [b for b in bookings if b.booking_date >= today and b.status == BookingStatus.CONFIRMED]
+    upcoming = sorted(
+        (
+            b for b in bookings
+            if b.booking_date >= today and b.status == BookingStatus.CONFIRMED
+        ),
+        key=lambda booking: booking.booking_date,
+    )
     completed = [
         b for b in bookings
         if b.booking_date < today
         or b.status == BookingStatus.COMPLETED
         or FeedbackService.is_eligible(b)
     ]
-    cancelled = [b for b in bookings if b.status == BookingStatus.CANCELLED]
+    cancelled = sorted(
+        (b for b in bookings if b.status in BookingStatus.CANCELLED_STATUSES),
+        key=lambda booking: (
+            booking.cancelled_at is not None,
+            booking.cancelled_at or datetime.min,
+        ),
+        reverse=True,
+    )
     pending = [b for b in bookings if b.status == BookingStatus.PENDING_PAYMENT and b.booking_date >= today]
     feedback_states = {
         booking.id: {
@@ -50,6 +64,7 @@ def dashboard():
         completed=completed,
         cancelled=cancelled,
         pending=pending,
+        today=today,
         feedback_states=feedback_states,
     )
 
@@ -180,7 +195,7 @@ def pay(booking_uid: str):
     if booking.status == BookingStatus.CONFIRMED:
         return redirect(url_for("customer.confirmation", booking_uid=booking.booking_uid))
 
-    if booking.status == BookingStatus.CANCELLED:
+    if booking.status in BookingStatus.CANCELLED_STATUSES:
         flash("This booking has been cancelled and cannot be paid for.", "warning")
         return redirect(url_for("customer.dashboard"))
 
@@ -249,7 +264,7 @@ def digital_pass(booking_uid: str):
 
 @customer_bp.route("/cancel/<booking_uid>", methods=["POST"])
 @customer_required
-def cancel_booking(booking_uid: str):
+def cancel_booking_legacy(booking_uid: str):
     """Customer self-cancellation adhering to configured cancellation policy."""
     booking = Booking.query.filter_by(
         booking_uid=booking_uid, customer_id=current_user.id
@@ -266,6 +281,38 @@ def cancel_booking(booking_uid: str):
         flash(msg, "info")
     else:
         flash(msg, "danger")
+    return redirect(url_for("customer.dashboard"))
+
+
+@customer_bp.route("/bookings/<int:booking_id>/cancel", methods=["GET", "POST"])
+@customer_required
+@login_required
+def cancel_booking(booking_id: int):
+    """Preview and confirm cancellation of a booking owned by the signed-in customer."""
+    booking = Booking.query.get_or_404(booking_id)
+    if booking.customer_id != current_user.id:
+        abort(403)
+
+    if booking.status != BookingStatus.CONFIRMED:
+        flash("This booking is already cancelled.", "warning")
+        return redirect(url_for("customer.dashboard"))
+
+    refund = customer_cancel_refund(booking)
+    if request.method == "GET":
+        return render_template(
+            "customer/cancel_booking.html", booking=booking, refund=refund
+        )
+
+    reason = (request.form.get("reason") or "").strip()[:500]
+    booking.status = BookingStatus.CANCELLED_BY_CUSTOMER
+    booking.cancelled_at = datetime.utcnow()
+    booking.cancelled_by_user_id = current_user.id
+    booking.cancellation_reason = reason or None
+    booking.refund_amount = refund
+    booking.refund_status = "pending" if refund > 0 else "none"
+    db.session.commit()
+
+    flash(f"Booking cancelled. Refund of ₹{refund} is being processed.", "success")
     return redirect(url_for("customer.dashboard"))
 
 
@@ -327,7 +374,12 @@ def submit_complaint():
 
         booking = None
         if booking_uid:
-            booking = Booking.query.filter_by(booking_uid=booking_uid).first()
+            booking = Booking.query.filter_by(
+                booking_uid=booking_uid,
+                customer_id=current_user.id,
+            ).first()
+            if not booking:
+                abort(404)
 
         complaint = Complaint(
             customer_id=current_user.id,

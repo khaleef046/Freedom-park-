@@ -1,13 +1,14 @@
 from datetime import datetime, date, timedelta
 import json
 from decimal import Decimal
-from flask import Blueprint, render_template, request, flash, redirect, url_for, send_file
+from flask import Blueprint, current_app, render_template, request, flash, redirect, url_for, send_file
 from flask_login import login_required, current_user
 from sqlalchemy import extract, func
+from sqlalchemy.orm import selectinload
 from app.extensions import db
 from app.models.booking import Booking, BlockedDate, BookingStatus, BookingSource
 from app.models.payment import Payment, PaymentStatus
-from app.models.user import User, Role
+from app.models.user import User, Role, Customer, CustomerIdentity
 from app.models.feedback import Feedback, Complaint, FeedbackStatus, StaffSupportTicket
 from app.models.commission import CommissionRecord, CommissionStatus
 from app.models.notification import Notification
@@ -18,6 +19,7 @@ from app.models.equipment import Equipment, EquipmentReport, EquipmentChecklist
 from app.services.booking_service import BookingService
 from app.services.settings_service import SettingsService
 from app.services.audit_service import AuditService
+from app.services.cancellation import admin_cancel_refund
 from app.utils.decorators import admin_required, super_admin_only
 from io import BytesIO
 from openpyxl import Workbook
@@ -74,7 +76,9 @@ def dashboard():
     ).order_by(Booking.booking_date.asc()).first()
 
     total_bookings = Booking.query.filter_by(status=BookingStatus.CONFIRMED).count()
-    total_cancelled = Booking.query.filter_by(status=BookingStatus.CANCELLED).count()
+    total_cancelled = Booking.query.filter(
+        Booking.status.in_(BookingStatus.CANCELLED_STATUSES)
+    ).count()
 
     total_revenue = db.session.query(func.sum(Booking.amount)).filter(
         Booking.status == BookingStatus.CONFIRMED
@@ -416,6 +420,41 @@ def cancel_booking(id: int):
     return redirect(url_for("admin.bookings"))
 
 
+@admin_bp.route("/bookings/<int:booking_id>/cancel", methods=["POST"])
+@login_required
+@admin_required
+def cancel_booking_by_admin(booking_id: int):
+    """Cancel a booking from the admin console with a full refund."""
+    booking = Booking.query.get_or_404(booking_id)
+    reason = (request.form.get("reason") or "").strip()
+    if not reason:
+        flash("A cancellation reason is required.", "danger")
+        return redirect(url_for("admin.bookings", q=booking.booking_uid))
+
+    if booking.status in BookingStatus.CANCELLED_STATUSES:
+        flash("This booking is already cancelled.", "warning")
+        return redirect(url_for("admin.bookings", q=booking.booking_uid))
+
+    refund = admin_cancel_refund(booking)
+    booking.status = BookingStatus.CANCELLED_BY_ADMIN
+    booking.cancelled_at = datetime.utcnow()
+    booking.cancelled_by_user_id = current_user.id
+    booking.cancellation_reason = reason
+    booking.refund_amount = refund
+    booking.refund_status = "pending"
+    db.session.commit()
+
+    current_app.logger.info(
+        "Admin %s cancelled booking %s (id=%s), refund=%s",
+        current_user.username,
+        booking.booking_uid,
+        booking.id,
+        refund,
+    )
+    flash("Booking cancelled and full refund marked as pending.", "success")
+    return redirect(url_for("admin.bookings", q=booking.booking_uid))
+
+
 @admin_bp.route("/pricing", methods=["GET", "POST"])
 @admin_required
 def pricing():
@@ -587,7 +626,9 @@ def super_dashboard():
     total_bookings = Booking.query.count()
     confirmed_count = Booking.query.filter_by(status=BookingStatus.CONFIRMED).count()
     pending_count = Booking.query.filter_by(status=BookingStatus.PENDING_PAYMENT).count()
-    cancelled_count = Booking.query.filter_by(status=BookingStatus.CANCELLED).count()
+    cancelled_count = Booking.query.filter(
+        Booking.status.in_(BookingStatus.CANCELLED_STATUSES)
+    ).count()
 
     # Smart Overview: BUSINESS
     total_revenue = db.session.query(func.sum(Booking.amount)).filter(
@@ -659,6 +700,117 @@ def staff_management():
         "admin/staff_management.html",
         staff_members=staff_members,
         roles=roles,
+    )
+
+
+@admin_bp.route("/customers/link-google", methods=["GET", "POST"])
+@admin_required
+def link_google_customer():
+    """Manually associate a verified Google account with a legacy customer."""
+    if request.method == "POST":
+        try:
+            legacy_customer_id = int(request.form.get("legacy_customer_id", ""))
+            google_customer_id = int(request.form.get("google_customer_id", ""))
+        except (TypeError, ValueError):
+            flash("Choose a valid customer account and Google account.", "danger")
+            return redirect(url_for("admin.link_google_customer"))
+
+        legacy_customer = db.session.get(Customer, legacy_customer_id)
+        google_customer = db.session.get(Customer, google_customer_id)
+        identities = list(google_customer.identities) if google_customer else []
+
+        valid_legacy = (
+            legacy_customer is not None
+            and legacy_customer.is_active
+            and legacy_customer.phone is not None
+            and not legacy_customer.identities
+        )
+        valid_google = (
+            google_customer is not None
+            and google_customer.id != legacy_customer_id
+            and google_customer.is_active
+            and google_customer.phone is None
+            and identities
+            and all(
+                identity.provider == "google"
+                and identity.email
+                and identity.email_verified
+                for identity in identities
+            )
+        )
+        if not valid_legacy or not valid_google:
+            flash("These accounts are not eligible for linking. No records were changed.", "danger")
+            return redirect(url_for("admin.link_google_customer"))
+
+        if request.form.get("manual_verification") != "confirmed":
+            flash("Confirm that you independently verified the customer's identity.", "warning")
+            return redirect(url_for("admin.link_google_customer"))
+
+        bookings = Booking.query.filter_by(customer_id=google_customer.id).all()
+        feedback_records = Feedback.query.filter_by(customer_id=google_customer.id).all()
+        complaints = Complaint.query.filter_by(customer_id=google_customer.id).all()
+
+        for record in bookings:
+            record.customer_id = legacy_customer.id
+        for record in feedback_records:
+            record.customer_id = legacy_customer.id
+        for record in complaints:
+            record.customer_id = legacy_customer.id
+        for identity in identities:
+            identity.customer_id = legacy_customer.id
+
+        google_customer.is_active = False
+        audit_details = {
+            "legacy_customer_id": legacy_customer.id,
+            "google_customer_id": google_customer.id,
+            "identity_count": len(identities),
+            "booking_count": len(bookings),
+            "feedback_count": len(feedback_records),
+            "complaint_count": len(complaints),
+            "manual_verification_confirmed": True,
+        }
+        db.session.add(AuditLog(
+            action=AuditAction.CUSTOMER_IDENTITY_LINKED,
+            target_type="customer",
+            target_id=legacy_customer.id,
+            details=json.dumps(audit_details),
+            user_id=current_user.id,
+            user_role=current_user.role,
+        ))
+
+        try:
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+            flash("Account linking failed. No changes were saved.", "danger")
+            return redirect(url_for("admin.link_google_customer"))
+
+        flash("Google sign-in linked to the existing customer account.", "success")
+        return redirect(url_for("admin.link_google_customer"))
+
+    legacy_customers = Customer.query.filter(
+        Customer.phone.isnot(None),
+        Customer.is_active.is_(True),
+        ~Customer.identities.any(),
+    ).order_by(Customer.id.asc()).all()
+    google_customers = Customer.query.filter(
+        Customer.phone.is_(None),
+        Customer.is_active.is_(True),
+        Customer.identities.any(),
+    ).options(selectinload(Customer.identities)).order_by(Customer.id.asc()).all()
+    google_customers = [
+        customer for customer in google_customers
+        if all(
+            identity.provider == "google"
+            and identity.email
+            and identity.email_verified
+            for identity in customer.identities
+        )
+    ]
+    return render_template(
+        "admin/customer_identity_link.html",
+        legacy_customers=legacy_customers,
+        google_customers=google_customers,
     )
 
 

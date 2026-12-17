@@ -1,9 +1,9 @@
 import pytest
-from datetime import date, timedelta
+from datetime import date, timedelta, datetime, timezone
 from decimal import Decimal
 from app import create_app
-from app.extensions import db
-from app.models.user import User, Customer, Role
+from app.extensions import db, oauth
+from app.models.user import User, Customer, CustomerIdentity, Role
 from app.models.setting import Setting
 from app.services.settings_service import SettingsService
 
@@ -51,6 +51,40 @@ def app():
 def client(app):
     """Test HTTP client."""
     return app.test_client()
+
+
+@pytest.fixture
+def google_customer_login(app, client, monkeypatch):
+    """Authenticate a test customer through the Google callback route."""
+    def login(subject="test-google-customer"):
+        app.config.update(
+            GOOGLE_CLIENT_ID="test-google-client-id",
+            GOOGLE_CLIENT_SECRET="test-google-client-secret",
+            GOOGLE_REDIRECT_URI="http://localhost/auth/google/callback",
+        )
+        claims = {
+            "iss": "https://accounts.google.com",
+            "aud": "test-google-client-id",
+            "sub": subject,
+            "email": f"{subject}@example.com",
+            "email_verified": True,
+            "name": "Google Test Customer",
+            "exp": (datetime.now(timezone.utc) + timedelta(minutes=5)).timestamp(),
+        }
+        monkeypatch.setattr(
+            oauth.google,
+            "authorize_access_token",
+            lambda **kwargs: {"userinfo": claims},
+        )
+        response = client.get("/auth/google/callback")
+        assert response.status_code == 302
+        with app.app_context():
+            identity = CustomerIdentity.query.filter_by(
+                provider="google", provider_subject=subject
+            ).one()
+            return identity.customer_id
+
+    return login
 
 
 @pytest.fixture

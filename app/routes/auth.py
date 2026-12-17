@@ -1,14 +1,13 @@
 from flask import Blueprint, current_app, render_template, redirect, url_for, flash, request, session
 from flask_login import login_user, logout_user, login_required, current_user
 from authlib.integrations.base_client import OAuthError
-import re
 import time
 from app.services.auth_service import AuthService
 from app.services.audit_service import AuditService
 from app.models.audit_log import AuditAction
 from app.models.user import Customer, CustomerIdentity, Role
 from app.extensions import db, oauth
-from app.utils.helpers import is_safe_redirect_url, normalize_phone
+from app.utils.helpers import is_safe_redirect_url
 
 auth_bp = Blueprint("auth", __name__)
 
@@ -68,51 +67,11 @@ def staff_login():
     return render_template("auth/staff_login.html")
 
 
-@auth_bp.route("/customer-login", methods=["GET", "POST"])
+@auth_bp.route("/customer-login")
 def customer_login():
-    """Simple customer identification using name + mobile number; no OTP required."""
+    """Display the Google-only customer sign-in page."""
     if current_user.is_authenticated and getattr(current_user, "role", None) == "CUSTOMER":
         return redirect(url_for("customer.dashboard"))
-
-    if request.method == "POST":
-        phone = request.form.get("phone", "").strip()
-        if request.form.get("step") == "verify":
-            customer, error = AuthService.verify_customer_otp(
-                phone, request.form.get("otp", "")
-            )
-            if not customer:
-                flash(error, "danger")
-                return render_template("auth/customer_login.html", phone=phone)
-            login_user(customer, remember=True)
-            return redirect(url_for("customer.dashboard"))
-
-        name = request.form.get("name", "").strip()
-        clean_phone = normalize_phone(phone)
-
-        if not clean_phone or not re.fullmatch(r"[6-9]\d{9}", clean_phone):
-            flash("Please enter a valid 10-digit Indian mobile number.", "danger")
-            return render_template("auth/customer_login.html", phone=phone)
-        if not name:
-            flash("Please enter your name.", "danger")
-            return render_template("auth/customer_login.html", phone=phone)
-
-        from app.models.user import Customer
-        from app.extensions import db
-        customer = Customer.query.filter_by(phone=clean_phone).first()
-        if not customer:
-            customer = Customer(phone=clean_phone, name=name)
-            db.session.add(customer)
-        elif name and customer.name != name:
-            customer.name = name
-        db.session.commit()
-
-        login_user(customer, remember=True)
-        flash(f"Welcome to Freedom Park, {customer.name}!", "success")
-        next_page = request.args.get("next")
-        if next_page and is_safe_redirect_url(next_page):
-            return redirect(next_page)
-        return redirect(url_for("customer.dashboard"))
-
     return render_template("auth/customer_login.html")
 
 
@@ -157,48 +116,72 @@ def google_callback():
             raise OAuthError(description="Invalid Google audience.")
         if not isinstance(claims.get("exp"), (int, float)) or claims["exp"] <= time.time():
             raise OAuthError(description="Google identity has no expiry.")
-    except Exception:
+        email = claims.get("email")
+        provider_subject = str(claims["sub"])
+        identity = CustomerIdentity.query.filter_by(
+            provider="google", provider_subject=provider_subject
+        ).first()
+
+        if identity:
+            customer = identity.customer
+        else:
+            email_identity = None
+            if email and claims.get("email_verified") is True:
+                email_identity = CustomerIdentity.query.filter_by(
+                    email=email, email_verified=True
+                ).first()
+
+            if email_identity:
+                customer = email_identity.customer
+                google_identity = CustomerIdentity.query.filter_by(
+                    customer_id=customer.id, provider="google"
+                ).first()
+                if google_identity:
+                    raise OAuthError(description="This customer is linked to a different Google account.")
+            else:
+                customer = Customer(
+                    phone=None,
+                    name=claims.get("name") or email or "Google customer",
+                )
+                db.session.add(customer)
+                google_identity = None
+            if not google_identity:
+                identity = CustomerIdentity(
+                    customer=customer,
+                    provider="google",
+                    provider_subject=provider_subject,
+                    email=email,
+                    email_verified=bool(claims.get("email_verified", False)),
+                )
+                db.session.add(identity)
+            try:
+                db.session.commit()
+            except Exception:
+                db.session.rollback()
+                existing_identity = CustomerIdentity.query.filter_by(
+                    provider="google", provider_subject=provider_subject
+                ).first()
+                if not existing_identity:
+                    raise
+                customer = existing_identity.customer
+
+        login_user(customer, remember=True)
+        next_url = session.pop("google_next", None)
+        current_app.logger.info("Google login succeeded for %s", email)
+        if next_url and is_safe_redirect_url(next_url):
+            return redirect(next_url)
+        return redirect(url_for("customer.dashboard"))
+
+    except OAuthError as exc:
+        current_app.logger.exception("Google OAuth error: %s", exc)
         session.pop("google_next", None)
         flash("Google Sign-In could not be completed. Please try again.", "danger")
         return redirect(url_for("auth.customer_login")), 400
-
-    provider_subject = str(claims["sub"])
-    identity = CustomerIdentity.query.filter_by(
-        provider="google", provider_subject=provider_subject
-    ).first()
-    if identity:
-        customer = identity.customer
-    else:
-        customer = Customer(
-            phone=None,
-            name=claims.get("name") or claims.get("email") or "Google customer",
-        )
-        identity = CustomerIdentity(
-            customer=customer,
-            provider="google",
-            provider_subject=provider_subject,
-            email=claims.get("email"),
-            email_verified=bool(claims.get("email_verified", False)),
-        )
-        db.session.add(customer)
-        db.session.add(identity)
-        try:
-            db.session.commit()
-        except Exception:
-            db.session.rollback()
-            existing = CustomerIdentity.query.filter_by(
-                provider="google", provider_subject=provider_subject
-            ).first()
-            if not existing:
-                flash("Google Sign-In could not create your account.", "danger")
-                return redirect(url_for("auth.customer_login")), 400
-            customer = existing.customer
-
-    login_user(customer, remember=True)
-    next_page = session.pop("google_next", None)
-    if next_page and is_safe_redirect_url(next_page):
-        return redirect(next_page)
-    return redirect(url_for("customer.dashboard"))
+    except Exception:
+        current_app.logger.exception("Google Sign-In callback failed (unexpected)")
+        session.pop("google_next", None)
+        flash("Google Sign-In could not be completed. Please try again.", "danger")
+        return redirect(url_for("auth.customer_login")), 400
 
 
 @auth_bp.route("/logout")

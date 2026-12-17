@@ -90,6 +90,10 @@
                   <span class="badge badge-warning">Pending Payment</span>
                 {% elif b.status == 'CANCELLED' %}
                   <span class="badge badge-danger">Cancelled</span>
+                {% elif b.status == 'cancelled_by_customer' %}
+                  <span class="badge badge-danger">Cancelled by Customer</span>
+                {% elif b.status == 'cancelled_by_admin' %}
+                  <span class="badge badge-danger">Cancelled by Admin</span>
                 {% elif b.status == 'COMPLETED' %}
                   <span class="badge badge-info">Completed</span>
                 {% else %}

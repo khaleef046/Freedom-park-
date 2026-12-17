@@ -168,7 +168,7 @@ def test_user_staff_id_property(app):
         assert user_custom.formatted_staff_id == "FP-PARTNER-777"
 
 
-def test_customer_5_step_booking_flow(client, app):
+def test_customer_5_step_booking_flow(client, app, google_customer_login):
     """Verify the 5-step customer booking flow:
     Step 1: /book (GET calendar)
     Step 2: /book (POST details -> redirect to /my/review/<uid>)
@@ -176,17 +176,7 @@ def test_customer_5_step_booking_flow(client, app):
     Step 4: /my/pay/<uid> (GET payment screen & POST sandbox pay)
     Step 5: /my/confirmation/<uid> (GET confirmation pass)
     """
-    # Authenticate customer via OTP flow
-    from app.services.auth_service import AuthService
-    with app.app_context():
-        AuthService.request_customer_otp("9876543210")
-    
-    res_login = client.post("/auth/customer-login", data={
-        "step": "verify",
-        "phone": "9876543210",
-        "otp": "123456"
-    }, follow_redirects=True)
-    assert res_login.status_code == 200
+    google_customer_login()
 
     # Step 1: Check availability & select date
     res_step1 = client.get("/book")

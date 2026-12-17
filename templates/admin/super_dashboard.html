@@ -27,6 +27,7 @@
     <div class="task-section-heading"><div><span class="section-tag">SYSTEM RESPONSIBILITIES</span><h2>What do you need to manage?</h2></div><span class="task-hint">Choose a responsibility to open its task page.</span></div>
     <div class="task-grid">
       <a class="task-card task-primary" href="{{ url_for('admin.bookings') }}"><span class="task-icon">📋</span><div><h3>Bookings</h3><p>View, search and manage every reservation.</p></div><span class="task-arrow">→</span></a>
+      <a class="task-card" href="{{ url_for('admin.link_google_customer') }}"><span class="task-icon">🔗</span><div><h3>Customer Sign-In</h3><p>Link verified Google accounts to existing customer records.</p></div><span class="task-arrow">→</span></a>
       <a class="task-card" href="{{ url_for('admin.staff_management') }}"><span class="task-icon">👥</span><div><h3>Staff &amp; Members</h3><p>Create accounts, roles, status and password resets.</p></div><span class="task-arrow">→</span></a>
       <a class="task-card" href="{{ url_for('admin.calendar_view') }}"><span class="task-icon">📅</span><div><h3>Calendar &amp; Availability</h3><p>See locked dates and manage availability.</p></div><span class="task-arrow">→</span></a>
       <a class="task-card" href="{{ url_for('admin.pricing') }}"><span class="task-icon">💰</span><div><h3>Pricing</h3><p>Control weekday and weekend day rates.</p></div><span class="task-arrow">→</span></a>

@@ -23,7 +23,7 @@ The included `render.yaml` creates one free web service running Gunicorn. Render
 database in the previous configuration was a paid Basic PostgreSQL instance, so
 this free deployment expects a free-tier external PostgreSQL database instead.
 
-1. Create a free PostgreSQL database with a provider such as Neon or Supabase.
+1. Create a PostgreSQL database, or use the existing Render PostgreSQL database.
 2. Copy its private connection string; do not commit it.
 3. In Render, choose **New > Blueprint**, connect this repository, and apply the blueprint.
 4. Set the Render `DATABASE_URL` secret to that PostgreSQL connection string.

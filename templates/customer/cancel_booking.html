@@ -1,0 +1,42 @@
+{% extends 'base.html' %}
+
+{% block title %}Cancel Booking — Freedom Park{% endblock %}
+
+{% block content %}
+<div class="container section" style="max-width: 720px;">
+  <span class="section-tag">Booking Cancellation</span>
+  <h1>Cancel your booking?</h1>
+  <div class="card" style="box-shadow: var(--shadow-md);">
+    <h3>{{ format_date_long(booking.booking_date) }}</h3>
+    <p>Time: 8:00 AM – 8:00 PM</p>
+    <p>Visitors: {{ booking.num_people }}</p>
+    <p>Booking reference: <strong>{{ booking.booking_uid }}</strong></p>
+    <p>Amount paid: <strong>{{ format_currency(booking.amount) }}</strong></p>
+
+    <div style="margin: 1.5rem 0; padding: 1.25rem; background: var(--color-primary-soft); border-left: 5px solid var(--color-primary); border-radius: var(--radius-md);">
+      <h2 style="margin: 0 0 0.5rem;">Refund preview</h2>
+      {% if refund > 0 %}
+        <p style="font-size: 1.25rem; font-weight: 700; margin: 0;">
+          You will receive {{ format_currency(refund) }} within 3–5 business days.
+        </p>
+      {% else %}
+        <p style="font-size: 1.25rem; font-weight: 700; margin: 0;">
+          No refund — this cancellation is within 24 hours of the booking date.
+        </p>
+      {% endif %}
+    </div>
+
+    <form method="post">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <div class="form-group">
+        <label for="reason" class="form-label">Reason (optional)</label>
+        <textarea id="reason" name="reason" class="form-control" maxlength="500" rows="4"></textarea>
+      </div>
+      <div style="display: flex; gap: var(--space-sm); margin-top: 1rem;">
+        <button type="submit" class="btn btn-danger">Confirm Cancellation</button>
+        <a href="{{ url_for('customer.dashboard') }}" class="btn btn-outline">Keep My Booking</a>
+      </div>
+    </form>
+  </div>
+</div>
+{% endblock %}

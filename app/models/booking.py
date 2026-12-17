@@ -14,9 +14,19 @@ class BookingStatus:
     PENDING_PAYMENT = "PENDING_PAYMENT"
     CONFIRMED = "CONFIRMED"
     CANCELLED = "CANCELLED"
+    CANCELLED_BY_CUSTOMER = "cancelled_by_customer"
+    CANCELLED_BY_ADMIN = "cancelled_by_admin"
     COMPLETED = "COMPLETED"
     
-    ALL = [PENDING_PAYMENT, CONFIRMED, CANCELLED, COMPLETED]
+    ALL = [
+        PENDING_PAYMENT,
+        CONFIRMED,
+        CANCELLED,
+        CANCELLED_BY_CUSTOMER,
+        CANCELLED_BY_ADMIN,
+        COMPLETED,
+    ]
+    CANCELLED_STATUSES = [CANCELLED, CANCELLED_BY_CUSTOMER, CANCELLED_BY_ADMIN]
     ACTIVE_STATUSES = [PENDING_PAYMENT, CONFIRMED]
 
 
@@ -84,6 +94,16 @@ class Booking(db.Model):
     cancelled_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     cancelled_by: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("users.id"), nullable=True)
     cancellation_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    cancelled_by_user_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("users.id"), nullable=True
+    )
+    refund_amount: Mapped[Decimal] = mapped_column(
+        Numeric(10, 2), nullable=False, default=0, server_default="0"
+    )
+    refund_status: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="none", server_default="none"
+    )
+    refund_note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     
     # Timestamps
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
@@ -111,7 +131,7 @@ class Booking(db.Model):
 
     @property
     def is_cancelled(self) -> bool:
-        return self.status == BookingStatus.CANCELLED
+        return self.status in BookingStatus.CANCELLED_STATUSES
 
     @property
     def is_past(self) -> bool:

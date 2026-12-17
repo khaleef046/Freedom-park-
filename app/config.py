@@ -52,7 +52,9 @@ def get_db_uri():
     if database_url:
         # Render may provide the legacy postgres:// scheme.
         if database_url.startswith("postgres://"):
-            database_url = database_url.replace("postgres://", "postgresql+psycopg2://", 1)
+            database_url = database_url.replace("postgres://", "postgresql+psycopg://", 1)
+        elif database_url.startswith("postgresql://"):
+            database_url = database_url.replace("postgresql://", "postgresql+psycopg://", 1)
 
         parsed_url = make_url(database_url)
         if (
@@ -64,6 +66,11 @@ def get_db_uri():
             database_path = (BASE_DIR / parsed_url.database).resolve()
             return parsed_url.set(database=database_path.as_posix()).render_as_string(hide_password=False)
 
+        if parsed_url.drivername.startswith("postgresql"):
+            query = dict(parsed_url.query)
+            query.setdefault("sslmode", "require")
+            return parsed_url.set(query=query).render_as_string(hide_password=False)
+
         return database_url
     db_file = os.path.join(BASE_DIR, "freedom_park.db")
     return f"sqlite:///{db_file}"
@@ -73,6 +80,7 @@ class DevelopmentConfig(BaseConfig):
     """Development environment configuration."""
     DEBUG = True
     ENV = "development"
+    GOOGLE_REDIRECT_URI = os.environ.get("GOOGLE_REDIRECT_URI", "http://localhost:5000/auth/google/callback")
     SQLALCHEMY_DATABASE_URI = get_db_uri()
     OTP_MOCK_MODE = True  # Mock OTP for fast local testing
 

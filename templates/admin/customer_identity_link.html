@@ -1,0 +1,46 @@
+{% extends 'base.html' %}
+{% block title %}Link Customer Google Sign-In — Freedom Park{% endblock %}
+{% block content %}
+<div class="container section" style="max-width: 860px;">
+  <div class="section-header">
+    <span class="section-tag">CUSTOMER ACCOUNT SUPPORT</span>
+    <h1>Link Google Sign-In</h1>
+    <p style="color: var(--color-text-muted);">Use only after independently verifying the customer. Existing bookings, feedback, and complaints remain with the linked customer account. Neither customer record is deleted.</p>
+  </div>
+
+  <div class="card">
+    <form method="POST" action="{{ url_for('admin.link_google_customer') }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <div class="form-group">
+        <label class="form-label" for="legacy_customer_id">Existing customer account</label>
+        <select class="form-select" id="legacy_customer_id" name="legacy_customer_id" required>
+          <option value="">Select a phone-backed customer</option>
+          {% for customer in legacy_customers %}
+            <option value="{{ customer.id }}">#{{ customer.id }} — {{ customer.name or 'Customer' }} — {{ customer.phone }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="google_customer_id">Verified Google account</label>
+        <select class="form-select" id="google_customer_id" name="google_customer_id" required>
+          <option value="">Select a Google account</option>
+          {% for customer in google_customers %}
+            <option value="{{ customer.id }}">#{{ customer.id }} — {{ customer.name or 'Google customer' }} — {{ customer.identities | map(attribute='email') | join(', ') }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="form-group">
+        <label style="display:flex;align-items:flex-start;gap:.65rem;">
+          <input type="checkbox" name="manual_verification" value="confirmed" required>
+          <span>I independently verified that this Google account belongs to the existing customer.</span>
+        </label>
+      </div>
+      <p class="form-hint">All bookings, feedback, complaints, and verified Google identities on the selected Google profile will be associated with the existing customer. The source profile will be deactivated, not deleted. This action is recorded in the audit log.</p>
+      <div style="display:flex;gap:var(--space-md);margin-top:var(--space-lg);">
+        <a href="{{ url_for('admin.dashboard') }}" class="btn btn-secondary">Cancel</a>
+        <button class="btn btn-primary" type="submit">Link Accounts</button>
+      </div>
+    </form>
+  </div>
+</div>
+{% endblock %}

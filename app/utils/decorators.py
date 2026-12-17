@@ -54,7 +54,7 @@ def customer_required(f):
     @wraps(f)
     def decorated_function(*args, **kwargs):
         if not current_user.is_authenticated:
-            flash("Please log in with your mobile number to continue.", "info")
+            flash("Please sign in with Google to continue.", "info")
             return redirect(url_for("auth.customer_login", next=request.url))
         
         if getattr(current_user, "role", None) != "CUSTOMER":

@@ -93,6 +93,45 @@ def test_google_login_redirect_requires_configuration(client, app):
     assert response.location.endswith("/auth/customer-login")
 
 
+@pytest.mark.parametrize("form_data", [
+    {"name": "Phone Customer", "phone": "9123456789"},
+    {"step": "verify", "phone": "9123456789", "otp": "123456"},
+])
+def test_customer_login_rejects_phone_and_otp_authentication(client, app, form_data):
+    with app.app_context():
+        before_count = Customer.query.count()
+
+    response = client.post("/auth/customer-login", data=form_data)
+
+    assert response.status_code == 405
+    with client.session_transaction() as session_state:
+        assert "_user_id" not in session_state
+    with app.app_context():
+        assert Customer.query.count() == before_count
+
+
+def test_customer_pages_require_authentication(client):
+    response = client.get("/my/dashboard", follow_redirects=False)
+
+    assert response.status_code == 302
+    assert "/auth/customer-login" in response.location
+
+def test_unauthenticated_customer_cannot_cancel_a_booking(client):
+    response = client.post("/my/cancel/FP-UNAUTHENTICATED", follow_redirects=False)
+
+    assert response.status_code == 302
+    assert "/auth/customer-login" in response.location
+
+
+def test_customer_login_page_only_offers_google(client):
+    response = client.get("/auth/customer-login")
+
+    assert response.status_code == 200
+    assert b"Sign in with Google" in response.data
+    assert b'name="phone"' not in response.data
+    assert b'name="name"' not in response.data
+
+
 def test_google_new_customer_login(client, app, monkeypatch):
     app.config.update(
         GOOGLE_CLIENT_ID="test-google-client-id",
@@ -210,13 +249,7 @@ def test_google_unsafe_next_url_is_ignored(client, app, monkeypatch):
     assert authorize_calls
 
 
-def test_existing_phone_login_unchanged(client, app):
-    response = client.post("/auth/customer-login", data={
-        "name": "Phone Customer",
-        "phone": "9123456789",
-    })
+def test_booking_entry_requires_customer_authentication(client):
+    response = client.get("/book", follow_redirects=False)
     assert response.status_code == 302
-    assert response.location.endswith("/my/dashboard")
-    with app.app_context():
-        customer = Customer.query.filter_by(phone="9123456789").one()
-        assert customer.name == "Phone Customer"
+    assert "/auth/customer-login" in response.location
